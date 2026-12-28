@@ -1,0 +1,24 @@
+import fs from 'node:fs'
+const {FightSession}=await import(process.cwd()+'/src/fight/session.ts')
+const {stages}=await import(process.cwd()+'/src/game/route.ts')
+const rows=[]
+for (const stage of stages.filter(a=>a.encounter)) for (const interval of [0,30,60]) for (const seed of [11,23,37,43,59,61,73,83]){
+ const enemy=stage.encounter.character
+ const session=new FightSession('street',false,undefined,undefined,{p1:'boxer',p2:enemy,controllers:{p1:'human',p2:'ai'}},undefined,{p1:seed,p2:seed})
+ session.start()
+ const s=session.state, attacks=[], releases=[]
+ let last=null
+ for(let frame=0;frame<18000&&!['win','loss','draw'].includes(s.phase);frame++){
+  const d=s.worker.x-s.player.x,near=Math.abs(d)<300
+  const held={left:!near&&d<0,right:!near&&d>0,down:false,block:false,up:false}
+  const press=interval&&near&&frame%interval===0
+  session.stepFrame({held,events:press?[{type:'directions',frame:held},{type:'press',button:'light'}]:[],jump:false,dodge:false})
+  for(const e of s.events) if(e.type==='shot' && e.shot?.phase==='release') releases.push({frame,id:e.shot.id,kind:e.shot.kind})
+  const m=s.worker.action
+  if(m&&m!==last)attacks.push({frame,kind:m.kind,exec:m.exec})
+  last=m
+ }
+ rows.push({enemy,interval,seed,result:s.phase,hp:s.player.hp,attacks,releases})
+ session.dispose()
+}
+fs.writeFileSync(import.meta.dirname+'/fight-probe.json',JSON.stringify(rows,null,2))

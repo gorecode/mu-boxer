@@ -1,0 +1,44 @@
+import {spawn} from 'node:child_process'
+import {createRequire} from 'node:module'
+import {readFileSync} from 'node:fs'
+const {chromium}=createRequire(process.cwd()+'/package.json')('playwright')
+const {skipIntro}=await import(process.cwd()+'/tests/cutscene-input.ts')
+const server=spawn('python3',['-m','http.server','41982','--bind','127.0.0.1','--directory','release/pages'],{stdio:'ignore'})
+let browser
+try {
+ browser=await chromium.launch()
+ const p=await browser.newPage({viewport:{width:1366,height:768},locale:'ru-RU'})
+ const errors=[]
+ p.on('pageerror',e=>errors.push(e.message))
+ await p.goto('http://127.0.0.1:41982/')
+ console.log(JSON.stringify({version:JSON.parse(readFileSync('release/pages/release-manifest.json')).revision,chromium:browser.version()}))
+ await p.locator('#new-game').click()
+ for(const scene of ['intro','prologue','worker']){
+  await p.locator('#game-scene[data-scene="'+scene+'"][data-load=ready]').waitFor()
+  await skipIntro(p)
+ }
+ const ready=()=>p.locator('#arena[data-phase=fighting]').waitFor()
+ await ready()
+ const state=()=>p.evaluate(()=>({stage:document.body.dataset.stage,token:document.body.dataset.token,player:document.querySelector('#player-hp').textContent,opponent:document.querySelector('#worker-hp').textContent,difficulty:document.body.dataset.difficulty}))
+ console.log(JSON.stringify(await state()))
+ for(let attempt=1; attempt<=3; attempt++){
+  await p.locator('#arena[data-phase=loss]').waitFor({timeout:145000})
+  await p.locator('#restart').waitFor()
+  await p.evaluate(()=>{
+   window.trace={}
+   document.querySelector('#restart').addEventListener('click',()=>window.trace.start=performance.now(),{capture:true,once:true})
+   const observer=new MutationObserver(()=>{
+    const a=document.querySelector('#arena')
+    if(!a || !window.trace.start)return
+    if(a.dataset.phase==='fighting')window.trace.ready??=performance.now()-window.trace.start
+    if(a.dataset.playerAction==='jab'){window.trace.jab=performance.now()-window.trace.start;observer.disconnect()}
+   })
+   observer.observe(document.body,{subtree:true,attributes:true,attributeFilter:['data-phase','data-player-action']})
+  })
+  await p.locator('#restart').click()
+  await ready()
+  await p.keyboard.press('j')
+  await p.waitForFunction(()=>window.trace.jab>0,null,{timeout:4000})
+  console.log(JSON.stringify({attempt,...await state(),...await p.evaluate(()=>window.trace),errors}))
+ }
+} finally {server.kill();await browser?.close()}
